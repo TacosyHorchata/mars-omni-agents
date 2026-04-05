@@ -1,44 +1,68 @@
-import OpenAI from "openai";
-import {
-  Provider,
-  CompletionRequest,
-  CompletionResponse,
-  ProviderConfig,
-} from "../types/index.js";
+import { spawn } from "node:child_process";
+import { TaskRequest, TaskResponse } from "../types/index.js";
 
-export class CodexProvider implements Provider {
-  readonly name = "codex" as const;
-  private client: OpenAI;
-  private model: string;
+/**
+ * Executes a task via the OpenAI Codex CLI (`codex exec`).
+ * Requires `codex` to be installed and authenticated (`codex login`).
+ */
+export function runCodex(task: TaskRequest): Promise<TaskResponse> {
+  return new Promise((resolve, reject) => {
+    const start = Date.now();
 
-  constructor(config: ProviderConfig) {
-    this.client = new OpenAI({ apiKey: config.apiKey });
-    this.model = config.model;
-  }
+    const args = [
+      "exec",
+      task.prompt,
+      "--full-auto",
+    ];
 
-  async complete(request: CompletionRequest): Promise<CompletionResponse> {
-    const messages = request.messages.map((m) => ({
-      role: m.role,
-      content: m.content,
-    }));
+    if (task.workingDir) {
+      args.push("--cd", task.workingDir);
+    }
 
-    const response = await this.client.chat.completions.create({
-      model: this.model,
-      max_tokens: request.maxTokens ?? 4096,
-      temperature: request.temperature ?? 0.7,
-      messages,
+    const child = spawn("codex", args, {
+      cwd: task.workingDir || process.cwd(),
+      env: { ...process.env },
+      stdio: ["ignore", "pipe", "pipe"],
     });
 
-    const choice = response.choices[0];
+    let stdout = "";
+    let stderr = "";
 
-    return {
-      content: choice?.message?.content ?? "",
-      provider: "codex",
-      model: response.model,
-      tokensUsed: {
-        input: response.usage?.prompt_tokens ?? 0,
-        output: response.usage?.completion_tokens ?? 0,
-      },
-    };
-  }
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString();
+    });
+
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+
+    const timeout = task.timeout || 300_000;
+    const timer = setTimeout(() => {
+      child.kill("SIGTERM");
+      reject(new Error(`codex timed out after ${timeout}ms`));
+    }, timeout);
+
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      const durationMs = Date.now() - start;
+
+      if (code !== 0 && !stdout.trim()) {
+        const errorMsg = stderr.trim() || `codex exited with code ${code}`;
+        reject(new Error(errorMsg));
+        return;
+      }
+
+      resolve({
+        content: stdout.trim(),
+        provider: "codex",
+        exitCode: code ?? 1,
+        durationMs,
+      });
+    });
+
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(new Error(`Failed to spawn codex: ${err.message}`));
+    });
+  });
 }

@@ -1,51 +1,37 @@
-export type ProviderName = "claude" | "codex" | "gemini";
+export type ProviderName = "claude" | "codex";
 
 export type RoutingStrategy = "round-robin" | "least-used" | "failover";
 
 export interface ProviderConfig {
   name: ProviderName;
-  apiKey: string;
-  model: string;
   enabled: boolean;
-  maxRequestsPerMinute: number;
-  maxTokensPerMinute: number;
+  maxConcurrent: number;
   priority: number;
 }
 
 export interface QuotaState {
   provider: ProviderName;
-  requestsUsed: number;
-  tokensUsed: number;
+  requestsInWindow: number;
+  activeRequests: number;
   windowStart: number;
   isAvailable: boolean;
+  consecutiveErrors: number;
   lastError?: string;
   lastErrorAt?: number;
   cooldownUntil?: number;
 }
 
-export interface ChatMessage {
-  role: "user" | "assistant" | "system";
-  content: string;
-}
-
-export interface CompletionRequest {
-  messages: ChatMessage[];
-  maxTokens?: number;
-  temperature?: number;
+export interface TaskRequest {
+  prompt: string;
+  workingDir?: string;
   preferredProvider?: ProviderName;
+  allowedTools?: string[];
+  timeout?: number;
 }
 
-export interface CompletionResponse {
+export interface TaskResponse {
   content: string;
   provider: ProviderName;
-  model: string;
-  tokensUsed: {
-    input: number;
-    output: number;
-  };
-}
-
-export interface Provider {
-  name: ProviderName;
-  complete(request: CompletionRequest): Promise<CompletionResponse>;
+  exitCode: number;
+  durationMs: number;
 }

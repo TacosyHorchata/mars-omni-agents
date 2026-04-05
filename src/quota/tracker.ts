@@ -1,7 +1,8 @@
 import { ProviderName, QuotaState, ProviderConfig } from "../types/index.js";
 
-const WINDOW_MS = 60_000; // 1-minute sliding window
-const COOLDOWN_MS = 30_000; // 30s cooldown after rate-limit error
+const WINDOW_MS = 60_000;
+const COOLDOWN_BASE_MS = 30_000;
+const MAX_COOLDOWN_MS = 300_000;
 
 export class QuotaTracker {
   private state: Map<ProviderName, QuotaState> = new Map();
@@ -12,15 +13,15 @@ export class QuotaTracker {
       this.configs.set(p.name, p);
       this.state.set(p.name, {
         provider: p.name,
-        requestsUsed: 0,
-        tokensUsed: 0,
+        requestsInWindow: 0,
+        activeRequests: 0,
         windowStart: Date.now(),
         isAvailable: true,
+        consecutiveErrors: 0,
       });
     }
   }
 
-  /** Check if a provider has quota remaining */
   isAvailable(name: ProviderName): boolean {
     const state = this.state.get(name);
     const config = this.configs.get(name);
@@ -32,75 +33,84 @@ export class QuotaTracker {
       return false;
     }
 
-    return (
-      state.requestsUsed < config.maxRequestsPerMinute &&
-      state.tokensUsed < config.maxTokensPerMinute
-    );
+    return state.activeRequests < config.maxConcurrent;
   }
 
-  /** Record a successful request */
-  recordUsage(name: ProviderName, inputTokens: number, outputTokens: number): void {
+  /** Mark a request as started */
+  startRequest(name: ProviderName): void {
     const state = this.state.get(name);
     if (!state) return;
-
     this.maybeResetWindow(state);
-    state.requestsUsed++;
-    state.tokensUsed += inputTokens + outputTokens;
+    state.activeRequests++;
+    state.requestsInWindow++;
   }
 
-  /** Mark a provider as rate-limited */
+  /** Mark a request as completed successfully */
+  endRequest(name: ProviderName): void {
+    const state = this.state.get(name);
+    if (!state) return;
+    state.activeRequests = Math.max(0, state.activeRequests - 1);
+    state.consecutiveErrors = 0;
+  }
+
+  /** Mark a provider as rate-limited with exponential backoff */
   recordRateLimit(name: ProviderName): void {
     const state = this.state.get(name);
     if (!state) return;
+    state.activeRequests = Math.max(0, state.activeRequests - 1);
+    state.consecutiveErrors++;
 
-    state.cooldownUntil = Date.now() + COOLDOWN_MS;
+    const backoff = Math.min(
+      COOLDOWN_BASE_MS * Math.pow(2, state.consecutiveErrors - 1),
+      MAX_COOLDOWN_MS
+    );
+    state.cooldownUntil = Date.now() + backoff;
     state.lastError = "rate_limited";
     state.lastErrorAt = Date.now();
   }
 
-  /** Mark a provider as errored (non-rate-limit) */
+  /** Mark a provider as errored */
   recordError(name: ProviderName, error: string): void {
     const state = this.state.get(name);
     if (!state) return;
-
+    state.activeRequests = Math.max(0, state.activeRequests - 1);
+    state.consecutiveErrors++;
     state.lastError = error;
     state.lastErrorAt = Date.now();
+
+    // Brief cooldown on errors too
+    if (state.consecutiveErrors >= 3) {
+      state.cooldownUntil = Date.now() + COOLDOWN_BASE_MS;
+    }
   }
 
-  /** Get all available providers sorted by least usage */
   getAvailableSorted(): ProviderName[] {
-    const available: { name: ProviderName; usage: number }[] = [];
+    const available: { name: ProviderName; load: number }[] = [];
 
-    for (const [name] of this.configs) {
+    for (const [name, config] of this.configs) {
       if (this.isAvailable(name)) {
         const state = this.state.get(name)!;
-        const config = this.configs.get(name)!;
-        const usageRatio = state.requestsUsed / config.maxRequestsPerMinute;
-        available.push({ name, usage: usageRatio });
+        const load = state.activeRequests / config.maxConcurrent;
+        available.push({ name, load });
       }
     }
 
-    return available.sort((a, b) => a.usage - b.usage).map((a) => a.name);
+    return available.sort((a, b) => a.load - b.load).map((a) => a.name);
   }
 
-  /** Get quota status summary for all providers */
   getStatus(): QuotaState[] {
     const result: QuotaState[] = [];
     for (const [name] of this.configs) {
       const state = this.state.get(name)!;
       this.maybeResetWindow(state);
-      result.push({
-        ...state,
-        isAvailable: this.isAvailable(name),
-      });
+      result.push({ ...state, isAvailable: this.isAvailable(name) });
     }
     return result;
   }
 
   private maybeResetWindow(state: QuotaState): void {
     if (Date.now() - state.windowStart >= WINDOW_MS) {
-      state.requestsUsed = 0;
-      state.tokensUsed = 0;
+      state.requestsInWindow = 0;
       state.windowStart = Date.now();
     }
   }

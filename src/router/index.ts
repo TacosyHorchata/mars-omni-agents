@@ -1,103 +1,110 @@
 import {
-  Provider,
   ProviderName,
-  CompletionRequest,
-  CompletionResponse,
   ProviderConfig,
   RoutingStrategy,
+  TaskRequest,
+  TaskResponse,
 } from "../types/index.js";
 import { QuotaTracker } from "../quota/tracker.js";
-import { createProvider } from "../providers/index.js";
+import { runTask } from "../providers/index.js";
+
+const RATE_LIMIT_PATTERNS = [
+  /rate.?limit/i,
+  /too many requests/i,
+  /429/i,
+  /quota.*exceeded/i,
+  /capacity/i,
+  /overloaded/i,
+];
+
+function isRateLimitError(msg: string): boolean {
+  return RATE_LIMIT_PATTERNS.some((p) => p.test(msg));
+}
 
 export class Router {
-  private providers: Map<ProviderName, Provider> = new Map();
   private tracker: QuotaTracker;
   private strategy: RoutingStrategy;
   private roundRobinIndex = 0;
+  private configs: ProviderConfig[];
 
   constructor(configs: ProviderConfig[], strategy: RoutingStrategy) {
+    this.configs = configs;
     this.strategy = strategy;
     this.tracker = new QuotaTracker(configs);
-
-    for (const config of configs) {
-      if (config.enabled) {
-        this.providers.set(config.name, createProvider(config));
-      }
-    }
   }
 
-  /** Route a completion request to the best available provider */
-  async complete(request: CompletionRequest): Promise<CompletionResponse> {
-    const order = this.getProviderOrder(request);
+  /** Route a task to the best available CLI provider */
+  async run(task: TaskRequest): Promise<TaskResponse> {
+    const order = this.getProviderOrder(task);
 
     if (order.length === 0) {
       throw new Error(
-        "No providers available. All providers are either rate-limited or misconfigured."
+        "No providers available. All CLIs are rate-limited or in cooldown. Wait and retry."
       );
     }
 
     let lastError: Error | undefined;
 
     for (const name of order) {
-      const provider = this.providers.get(name);
-      if (!provider) continue;
+      this.tracker.startRequest(name);
 
       try {
-        const response = await provider.complete(request);
-        this.tracker.recordUsage(name, response.tokensUsed.input, response.tokensUsed.output);
+        const response = await runTask(name, task);
+        this.tracker.endRequest(name);
         return response;
       } catch (err: unknown) {
-        const error = err as Error & { status?: number };
+        const error = err as Error;
         lastError = error;
 
-        if (error.status === 429) {
+        if (isRateLimitError(error.message)) {
           this.tracker.recordRateLimit(name);
           console.error(`[mars] ${name} rate-limited, trying next provider...`);
         } else {
           this.tracker.recordError(name, error.message);
-          console.error(`[mars] ${name} error: ${error.message}, trying next provider...`);
+          console.error(`[mars] ${name} error: ${error.message}`);
         }
       }
     }
 
-    throw new Error(
-      `All providers failed. Last error: ${lastError?.message ?? "unknown"}`
-    );
+    throw new Error(`All providers failed. Last error: ${lastError?.message ?? "unknown"}`);
   }
 
-  /** Get quota status across all providers */
+  /** Run tasks in parallel across all available providers */
+  async runParallel(tasks: TaskRequest[]): Promise<TaskResponse[]> {
+    const results: Promise<TaskResponse>[] = [];
+
+    for (const task of tasks) {
+      results.push(this.run(task));
+    }
+
+    return Promise.all(results);
+  }
+
   getStatus() {
     return this.tracker.getStatus();
   }
 
-  private getProviderOrder(request: CompletionRequest): ProviderName[] {
-    // If user specifies a preferred provider and it's available, try it first
-    if (request.preferredProvider && this.tracker.isAvailable(request.preferredProvider)) {
+  private getProviderOrder(task: TaskRequest): ProviderName[] {
+    if (task.preferredProvider && this.tracker.isAvailable(task.preferredProvider)) {
       const rest = this.tracker
         .getAvailableSorted()
-        .filter((n) => n !== request.preferredProvider);
-      return [request.preferredProvider, ...rest];
+        .filter((n) => n !== task.preferredProvider);
+      return [task.preferredProvider!, ...rest];
     }
 
     switch (this.strategy) {
-      case "least-used":
-        return this.tracker.getAvailableSorted();
-
       case "round-robin": {
         const available = this.tracker.getAvailableSorted();
         if (available.length === 0) return [];
         this.roundRobinIndex = (this.roundRobinIndex + 1) % available.length;
-        const rotated = [
+        return [
           ...available.slice(this.roundRobinIndex),
           ...available.slice(0, this.roundRobinIndex),
         ];
-        return rotated;
       }
 
+      case "least-used":
       case "failover":
-        // Use priority order - sorted by availability, primary first
-        return this.tracker.getAvailableSorted();
-
       default:
         return this.tracker.getAvailableSorted();
     }

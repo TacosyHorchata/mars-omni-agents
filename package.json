@@ -12,12 +12,14 @@
     "dev": "tsx src/cli/index.ts",
     "test": "node --test dist/**/*.test.js"
   },
-  "keywords": ["ai", "claude", "codex", "orchestration", "agents"],
+  "keywords": [
+    "ai",
+    "claude",
+    "codex",
+    "orchestration",
+    "agents"
+  ],
   "license": "MIT",
-  "dependencies": {
-    "@anthropic-ai/sdk": "^0.39.0",
-    "openai": "^4.77.0"
-  },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "tsx": "^4.19.0",

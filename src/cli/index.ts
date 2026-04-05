@@ -3,17 +3,12 @@
 import * as readline from "node:readline";
 import { loadConfig } from "../config/index.js";
 import { Router } from "../router/index.js";
-import { ChatMessage } from "../types/index.js";
-
-const SYSTEM_PROMPT = `You are Mars, a helpful AI coding assistant powered by multiple AI backends. You help with software engineering tasks including writing code, debugging, explaining concepts, and more.`;
 
 async function main() {
   const config = loadConfig();
 
   if (config.providers.length === 0) {
-    console.error(
-      "No API keys configured. Set ANTHROPIC_API_KEY and/or OPENAI_API_KEY in your environment."
-    );
+    console.error("No providers enabled. Make sure `claude` and/or `codex` CLIs are available.");
     process.exit(1);
   }
 
@@ -23,9 +18,9 @@ async function main() {
   console.log(
     `Providers: ${config.providers.map((p) => p.name).join(", ")} | Strategy: ${config.routingStrategy}`
   );
-  console.log('Type "/status" for quota info, "/quit" to exit.\n');
+  console.log('Commands: /status, /parallel, /prefer <claude|codex>, /quit\n');
 
-  const history: ChatMessage[] = [{ role: "system", content: SYSTEM_PROMPT }];
+  let preferredProvider: "claude" | "codex" | undefined;
 
   const rl = readline.createInterface({
     input: process.stdin,
@@ -33,7 +28,7 @@ async function main() {
   });
 
   const prompt = () => {
-    rl.question("you> ", async (input) => {
+    rl.question("mars> ", async (input) => {
       const trimmed = input.trim();
 
       if (!trimmed) {
@@ -49,30 +44,78 @@ async function main() {
 
       if (trimmed === "/status") {
         const status = router.getStatus();
-        console.log("\n--- Quota Status ---");
+        console.log("\n--- Provider Status ---");
         for (const s of status) {
-          const avail = s.isAvailable ? "available" : "limited";
+          const avail = s.isAvailable ? "available" : "cooldown";
+          const cooldown = s.cooldownUntil
+            ? ` (until ${new Date(s.cooldownUntil).toLocaleTimeString()})`
+            : "";
           console.log(
-            `  ${s.provider}: ${s.requestsUsed} reqs, ${s.tokensUsed} tokens [${avail}]`
+            `  ${s.provider}: ${s.activeRequests} active, ${s.requestsInWindow} in window [${avail}${cooldown}]`
           );
+          if (s.lastError) {
+            console.log(`    last error: ${s.lastError}`);
+          }
         }
         console.log("");
         prompt();
         return;
       }
 
-      history.push({ role: "user", content: trimmed });
+      if (trimmed.startsWith("/prefer ")) {
+        const prov = trimmed.slice(8).trim() as "claude" | "codex";
+        if (prov === "claude" || prov === "codex") {
+          preferredProvider = prov;
+          console.log(`Preferred provider set to: ${prov}\n`);
+        } else {
+          console.log("Usage: /prefer claude|codex\n");
+        }
+        prompt();
+        return;
+      }
 
+      if (trimmed === "/prefer") {
+        preferredProvider = undefined;
+        console.log("Preferred provider cleared (auto-routing)\n");
+        prompt();
+        return;
+      }
+
+      // /parallel sends same prompt to both CLIs and shows both results
+      if (trimmed.startsWith("/parallel ")) {
+        const taskPrompt = trimmed.slice(10).trim();
+        console.log("\nRunning on all providers in parallel...\n");
+        try {
+          const tasks = config.providers.map((p) => ({
+            prompt: taskPrompt,
+            preferredProvider: p.name,
+          }));
+          const responses = await router.runParallel(tasks);
+          for (const r of responses) {
+            console.log(`--- ${r.provider} (${r.durationMs}ms) ---`);
+            console.log(r.content);
+            console.log("");
+          }
+        } catch (err: unknown) {
+          console.error(`Error: ${(err as Error).message}\n`);
+        }
+        prompt();
+        return;
+      }
+
+      // Normal single request - route to best provider
       try {
-        const response = await router.complete({ messages: history });
-        console.log(`\n[${response.provider}/${response.model}]`);
+        const start = Date.now();
+        console.log("");
+        const response = await router.run({
+          prompt: trimmed,
+          preferredProvider,
+        });
+        console.log(`[${response.provider} | ${response.durationMs}ms]`);
         console.log(response.content);
         console.log("");
-
-        history.push({ role: "assistant", content: response.content });
       } catch (err: unknown) {
-        const error = err as Error;
-        console.error(`\nError: ${error.message}\n`);
+        console.error(`Error: ${(err as Error).message}\n`);
       }
 
       prompt();

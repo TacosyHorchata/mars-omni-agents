@@ -1,30 +1,52 @@
 # Mars Omni Agents
 
-Unified orchestration layer to connect multiple AI coding agents — Claude Code, OpenAI Codex, and others — under a single workflow.
+Unified orchestration layer that routes coding tasks across **Claude Code CLI** and **OpenAI Codex CLI** to maximize your combined subscription quotas.
 
 ## Why
 
-Each agent provider gives you a separate quota. Instead of being bottlenecked by one, route tasks across all of them in parallel. More agents = more throughput = faster shipping.
+Both Claude Code and Codex CLI come with subscription-based quotas (Anthropic Pro/Max and ChatGPT Plus/Pro respectively). Each has its own separate limit. Mars lets you use **both quotas together** — when one hits its limit, tasks automatically route to the other.
 
-## Features
+## How It Works
 
-- **Multi-provider routing**: Automatically routes requests to Claude, Codex (OpenAI), or Gemini
-- **Quota tracking**: Monitors usage per provider with sliding-window rate limiting
-- **Smart failover**: When one provider hits its limit, seamlessly falls back to another
-- **Routing strategies**: `least-used`, `round-robin`, or `failover` modes
-- **Cooldown management**: Auto-recovers from rate limits with configurable cooldowns
+Mars spawns `claude -p` and `codex exec` as subprocesses. No API keys needed — it uses your existing CLI authentication for both tools.
+
+```
+┌──────────┐     ┌─────────────────┐     ┌──────────────┐
+│  mars>   │────▶│  Router         │────▶│ claude -p ... │
+│  prompt  │     │  (round-robin / │     └──────────────┘
+└──────────┘     │   least-used /  │     ┌──────────────┐
+                 │   failover)     │────▶│ codex exec .. │
+                 └─────────────────┘     └──────────────┘
+                        │
+                 ┌──────┴──────┐
+                 │ QuotaTracker │
+                 │ (rate-limit  │
+                 │  detection + │
+                 │  cooldowns)  │
+                 └─────────────┘
+```
+
+## Prerequisites
+
+Both CLIs must be installed and authenticated:
+
+```bash
+# Claude Code - https://docs.anthropic.com/en/docs/claude-code
+npm install -g @anthropic-ai/claude-code
+# Already authenticated if you use it
+
+# OpenAI Codex - https://github.com/openai/codex
+npm install -g @openai/codex
+codex login
+```
 
 ## Quick Start
 
 ```bash
-# Install dependencies
+# Install
 npm install
 
-# Configure API keys
-cp .env.example .env
-# Edit .env with your keys
-
-# Run the CLI
+# Run (dev mode)
 npm run dev
 
 # Or build and run
@@ -32,32 +54,69 @@ npm run build
 npm start
 ```
 
+## Usage
+
+```
+mars> Write a Python function to merge two sorted lists
+
+[claude | 4523ms]
+Here's a function that merges two sorted lists...
+
+mars> /status
+
+--- Provider Status ---
+  claude: 0 active, 1 in window [available]
+  codex: 0 active, 0 in window [available]
+
+mars> /parallel Explain what a closure is in JavaScript
+
+--- claude (3201ms) ---
+A closure is...
+
+--- codex (2856ms) ---
+In JavaScript, a closure...
+
+mars> /prefer codex
+Preferred provider set to: codex
+```
+
+### Commands
+
+| Command | Description |
+|---|---|
+| `/status` | Show quota and availability for each provider |
+| `/parallel <prompt>` | Run same prompt on all providers simultaneously |
+| `/prefer <claude\|codex>` | Prefer a specific provider (still fails over) |
+| `/prefer` | Clear preference (auto-route) |
+| `/quit` | Exit |
+
 ## Configuration
 
-Set environment variables (or use a `.env` file):
+Environment variables:
 
-| Variable | Description | Required |
+| Variable | Default | Description |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | Claude API key | At least one |
-| `OPENAI_API_KEY` | OpenAI/Codex API key | At least one |
-| `GOOGLE_API_KEY` | Gemini API key | Optional |
-| `ROUTING_STRATEGY` | `least-used` / `round-robin` / `failover` | No (default: `least-used`) |
-| `CLAUDE_MODEL` | Claude model to use | No |
-| `CODEX_MODEL` | OpenAI model to use | No |
+| `MARS_STRATEGY` | `round-robin` | Routing: `round-robin`, `least-used`, `failover` |
+| `MARS_CLAUDE_CONCURRENCY` | `1` | Max concurrent Claude requests |
+| `MARS_CODEX_CONCURRENCY` | `1` | Max concurrent Codex requests |
+| `MARS_DISABLE_CLAUDE` | - | Set to `1` to disable Claude |
+| `MARS_DISABLE_CODEX` | - | Set to `1` to disable Codex |
 
 ## Architecture
 
 ```
 src/
-├── cli/          # Interactive CLI interface
-├── config/       # Environment-based configuration
-├── providers/    # Provider adapters (Claude, Codex, Gemini)
-│   ├── claude.ts
-│   └── codex.ts
-├── quota/        # Quota tracking with sliding windows
-├── router/       # Smart request routing
-├── types/        # Shared TypeScript types
-└── index.ts      # Library exports
+├── cli/            # Interactive CLI (readline-based)
+├── config/         # Env-based configuration
+├── providers/
+│   ├── claude.ts   # Spawns `claude -p` subprocess
+│   └── codex.ts    # Spawns `codex exec` subprocess
+├── quota/
+│   └── tracker.ts  # Rate-limit detection + exponential backoff cooldowns
+├── router/
+│   └── index.ts    # Routes tasks to best available provider
+├── types/          # Shared TypeScript types
+└── index.ts        # Library exports
 ```
 
 ## Programmatic Usage
@@ -68,17 +127,13 @@ import { Router, loadConfig } from "mars-omni-agents";
 const config = loadConfig();
 const router = new Router(config.providers, config.routingStrategy);
 
-const response = await router.complete({
-  messages: [{ role: "user", content: "Write a function to sort an array" }],
-});
+// Single task - auto-routed
+const result = await router.run({ prompt: "Fix the bug in auth.py" });
+console.log(`${result.provider}: ${result.content}`);
 
-console.log(response.content);     // The AI response
-console.log(response.provider);    // Which provider handled it
-console.log(response.tokensUsed);  // Token usage
+// Parallel across all providers
+const results = await router.runParallel([
+  { prompt: "Review this code for security issues" },
+  { prompt: "Write tests for the auth module" },
+]);
 ```
-
-## Goal
-
-- Connect and orchestrate multiple AI agent backends (Claude, Codex, Gemini, etc.)
-- Distribute work across agents to maximize combined quota utilization
-- Single interface, multiple brains

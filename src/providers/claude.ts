@@ -1,48 +1,67 @@
-import Anthropic from "@anthropic-ai/sdk";
-import {
-  Provider,
-  CompletionRequest,
-  CompletionResponse,
-  ProviderConfig,
-} from "../types/index.js";
+import { spawn } from "node:child_process";
+import { TaskRequest, TaskResponse } from "../types/index.js";
 
-export class ClaudeProvider implements Provider {
-  readonly name = "claude" as const;
-  private client: Anthropic;
-  private model: string;
+/**
+ * Executes a task via the Claude Code CLI (`claude -p`).
+ * Requires `claude` to be installed and authenticated.
+ */
+export function runClaude(task: TaskRequest): Promise<TaskResponse> {
+  return new Promise((resolve, reject) => {
+    const start = Date.now();
 
-  constructor(config: ProviderConfig) {
-    this.client = new Anthropic({ apiKey: config.apiKey });
-    this.model = config.model;
-  }
+    const args = [
+      "-p", task.prompt,
+      "--output-format", "text",
+    ];
 
-  async complete(request: CompletionRequest): Promise<CompletionResponse> {
-    const systemMsg = request.messages.find((m) => m.role === "system");
-    const nonSystemMsgs = request.messages
-      .filter((m) => m.role !== "system")
-      .map((m) => ({
-        role: m.role as "user" | "assistant",
-        content: m.content,
-      }));
+    if (task.allowedTools?.length) {
+      args.push("--allowedTools", task.allowedTools.join(","));
+    }
 
-    const response = await this.client.messages.create({
-      model: this.model,
-      max_tokens: request.maxTokens ?? 4096,
-      temperature: request.temperature ?? 0.7,
-      system: systemMsg?.content,
-      messages: nonSystemMsgs,
+    const child = spawn("claude", args, {
+      cwd: task.workingDir || process.cwd(),
+      env: { ...process.env },
+      stdio: ["ignore", "pipe", "pipe"],
     });
 
-    const textBlock = response.content.find((b) => b.type === "text");
+    let stdout = "";
+    let stderr = "";
 
-    return {
-      content: textBlock?.text ?? "",
-      provider: "claude",
-      model: response.model,
-      tokensUsed: {
-        input: response.usage.input_tokens,
-        output: response.usage.output_tokens,
-      },
-    };
-  }
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString();
+    });
+
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+
+    const timeout = task.timeout || 300_000; // 5 min default
+    const timer = setTimeout(() => {
+      child.kill("SIGTERM");
+      reject(new Error(`claude timed out after ${timeout}ms`));
+    }, timeout);
+
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      const durationMs = Date.now() - start;
+
+      if (code !== 0 && !stdout.trim()) {
+        const errorMsg = stderr.trim() || `claude exited with code ${code}`;
+        reject(new Error(errorMsg));
+        return;
+      }
+
+      resolve({
+        content: stdout.trim(),
+        provider: "claude",
+        exitCode: code ?? 1,
+        durationMs,
+      });
+    });
+
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(new Error(`Failed to spawn claude: ${err.message}`));
+    });
+  });
 }

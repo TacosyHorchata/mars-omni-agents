@@ -1,17 +1,17 @@
-import { Provider, ProviderConfig } from "../types/index.js";
-import { ClaudeProvider } from "./claude.js";
-import { CodexProvider } from "./codex.js";
+import { ProviderName, TaskRequest, TaskResponse } from "../types/index.js";
+import { runClaude } from "./claude.js";
+import { runCodex } from "./codex.js";
 
-export function createProvider(config: ProviderConfig): Provider {
-  switch (config.name) {
+export function runTask(provider: ProviderName, task: TaskRequest): Promise<TaskResponse> {
+  switch (provider) {
     case "claude":
-      return new ClaudeProvider(config);
+      return runClaude(task);
     case "codex":
-      return new CodexProvider(config);
+      return runCodex(task);
     default:
-      throw new Error(`Unsupported provider: ${config.name}`);
+      throw new Error(`Unknown provider: ${provider}`);
   }
 }
 
-export { ClaudeProvider } from "./claude.js";
-export { CodexProvider } from "./codex.js";
+export { runClaude } from "./claude.js";
+export { runCodex } from "./codex.js";
