@@ -5,28 +5,26 @@ export interface MarsConfig {
   routingStrategy: RoutingStrategy;
 }
 
+const PROVIDER_DEFAULTS: Record<ProviderName, { priority: number; envDisable: string; envConcurrency: string }> = {
+  claude:  { priority: 1, envDisable: "MARS_DISABLE_CLAUDE",  envConcurrency: "MARS_CLAUDE_CONCURRENCY" },
+  gemini:  { priority: 2, envDisable: "MARS_DISABLE_GEMINI",  envConcurrency: "MARS_GEMINI_CONCURRENCY" },
+  amazonq: { priority: 3, envDisable: "MARS_DISABLE_AMAZONQ", envConcurrency: "MARS_AMAZONQ_CONCURRENCY" },
+  codex:   { priority: 4, envDisable: "MARS_DISABLE_CODEX",   envConcurrency: "MARS_CODEX_CONCURRENCY" },
+};
+
 export function loadConfig(): MarsConfig {
   const providers: ProviderConfig[] = [];
 
-  const claudeEnabled = process.env.MARS_DISABLE_CLAUDE !== "1";
-  const codexEnabled = process.env.MARS_DISABLE_CODEX !== "1";
-
-  if (claudeEnabled) {
-    providers.push({
-      name: "claude",
-      enabled: true,
-      maxConcurrent: parseInt(process.env.MARS_CLAUDE_CONCURRENCY || "1", 10),
-      priority: 1,
-    });
-  }
-
-  if (codexEnabled) {
-    providers.push({
-      name: "codex",
-      enabled: true,
-      maxConcurrent: parseInt(process.env.MARS_CODEX_CONCURRENCY || "1", 10),
-      priority: 2,
-    });
+  for (const [name, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
+    const disabled = process.env[defaults.envDisable] === "1";
+    if (!disabled) {
+      providers.push({
+        name: name as ProviderName,
+        enabled: true,
+        maxConcurrent: parseInt(process.env[defaults.envConcurrency] || "1", 10),
+        priority: defaults.priority,
+      });
+    }
   }
 
   const strategy = (process.env.MARS_STRATEGY || "round-robin") as RoutingStrategy;

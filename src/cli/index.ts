@@ -8,7 +8,7 @@ async function main() {
   const config = loadConfig();
 
   if (config.providers.length === 0) {
-    console.error("No providers enabled. Make sure `claude` and/or `codex` CLIs are available.");
+    console.error("No providers enabled. Install at least one CLI: claude, codex, gemini, or q.");
     process.exit(1);
   }
 
@@ -18,9 +18,9 @@ async function main() {
   console.log(
     `Providers: ${config.providers.map((p) => p.name).join(", ")} | Strategy: ${config.routingStrategy}`
   );
-  console.log('Commands: /status, /parallel, /prefer <claude|codex>, /quit\n');
+  console.log('Commands: /status, /parallel, /prefer <provider>, /quit\n');
 
-  let preferredProvider: "claude" | "codex" | undefined;
+  let preferredProvider: "claude" | "codex" | "gemini" | "amazonq" | undefined;
 
   const rl = readline.createInterface({
     input: process.stdin,
@@ -63,12 +63,13 @@ async function main() {
       }
 
       if (trimmed.startsWith("/prefer ")) {
-        const prov = trimmed.slice(8).trim() as "claude" | "codex";
-        if (prov === "claude" || prov === "codex") {
-          preferredProvider = prov;
+        const prov = trimmed.slice(8).trim();
+        const valid = ["claude", "codex", "gemini", "amazonq"];
+        if (valid.includes(prov)) {
+          preferredProvider = prov as typeof preferredProvider;
           console.log(`Preferred provider set to: ${prov}\n`);
         } else {
-          console.log("Usage: /prefer claude|codex\n");
+          console.log(`Usage: /prefer ${valid.join("|")}\n`);
         }
         prompt();
         return;

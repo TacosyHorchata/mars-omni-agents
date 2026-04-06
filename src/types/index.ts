@@ -1,4 +1,4 @@
-export type ProviderName = "claude" | "codex";
+export type ProviderName = "claude" | "codex" | "gemini" | "amazonq";
 
 export type RoutingStrategy = "round-robin" | "least-used" | "failover";
 
